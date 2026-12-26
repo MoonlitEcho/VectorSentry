@@ -28,6 +28,8 @@ import dataclasses
 import numpy as np
 from datasets import load_dataset
 
+from common.topk import ranked_top_k
+
 
 @dataclasses.dataclass
 class Document:
@@ -210,12 +212,8 @@ def compute_impression_traffic(
     actually SHOWN it, not from which documents an evaluation set happens to
     label relevant.
     """
-    scores = query_embeddings @ doc_embeddings.T
     depth = min(depth, doc_embeddings.shape[0])
-    top = np.argpartition(-scores, depth - 1, axis=1)[:, :depth]
-    # argpartition leaves the top-`depth` unordered; sort each row by score.
-    order = np.argsort(-np.take_along_axis(scores, top, axis=1), axis=1)
-    top = np.take_along_axis(top, order, axis=1)
+    top = ranked_top_k(query_embeddings, doc_embeddings, depth)
 
     discount = 1.0 / np.log2(np.arange(depth) + 2)
     doc_traffic = np.zeros(doc_embeddings.shape[0], dtype=np.float64)

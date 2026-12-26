@@ -47,7 +47,7 @@ from common.data import (
     subsample_corpus,
     zipf_query_weights,
 )
-from common.embeddings import embed_documents, embed_texts
+from common.embeddings import EmbeddingStore, document_text, embed_with_store
 from common.index import build_index
 
 try:
@@ -144,9 +144,16 @@ def build_benchmark(cfg: Config, force: bool = False) -> Benchmark:
         _save_metadata(bench_dir, raw, query_traffic, doc_traffic)
 
     embed_dir = _embedding_dir(cfg)
-    emb_a = embed_documents(documents, cfg.embedding_models.generation_a, embed_dir / "emb_a.npy")
-    emb_b = embed_documents(documents, cfg.embedding_models.generation_b, embed_dir / "emb_b.npy")
-    query_emb_a = embed_texts([q.text for q in queries], cfg.embedding_models.generation_a, embed_dir / "query_emb_a.npy")
+    cache_root, dataset = Path(cfg.paths.cache_dir), cfg.corpus.name
+    doc_ids, doc_texts = [d.doc_id for d in documents], [document_text(d) for d in documents]
+    model_a, model_b = cfg.embedding_models.generation_a, cfg.embedding_models.generation_b
+    emb_a = embed_with_store(EmbeddingStore(cache_root, dataset, model_a, "docs"), doc_ids, doc_texts,
+                             embed_dir / "emb_a.npy")
+    emb_b = embed_with_store(EmbeddingStore(cache_root, dataset, model_b, "docs"), doc_ids, doc_texts,
+                             embed_dir / "emb_b.npy")
+    query_emb_a = embed_with_store(EmbeddingStore(cache_root, dataset, model_a, "queries"),
+                                   [q.query_id for q in queries], [q.text for q in queries],
+                                   embed_dir / "query_emb_a.npy")
 
     # Traffic is recomputed from the CURRENT config on every load, never read
     # back from the cache: it is cheap, and the cache directory is not keyed
@@ -203,7 +210,7 @@ def build_contaminated_ratio(
     mask = rng.random(n) < ratio
 
     mixed = _mixed_embeddings(benchmark, mask)
-    index = build_index(mixed)
+    index = build_index(mixed, backend="flat")
 
     ratio_dir.mkdir(parents=True, exist_ok=True)
     np.save(mask_path, mask)

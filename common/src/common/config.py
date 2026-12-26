@@ -85,8 +85,14 @@ class TrafficConfig:
 
 @dataclasses.dataclass
 class IndexConfig:
-    backend: str = "faiss"  # "faiss" or "hnswlib"
+    # Index used to EVALUATE every strategy: "faiss" (exact IndexFlatIP) or
+    # "hnsw" (FAISS HNSW graph, the approximate index most vector databases
+    # use). See common.index.configure_index.
+    backend: str = "faiss"
     metric: str = "cosine"
+    hnsw_m: int = 32
+    hnsw_ef_construction: int = 200
+    hnsw_ef_search: int = 64
 
 
 @dataclasses.dataclass
@@ -152,6 +158,15 @@ class FingerprintConfig:
     # probability exceeds `threshold`.
     k: int = 10
     threshold: float = 0.5
+    # Which provenance classifier is trained on the probe batch:
+    #   "knn"    -- the kNN vote above (the original detector; all reported
+    #               main-study numbers use it);
+    #   "logreg" -- cross-validated logistic regression on the probe vectors
+    #               (phase2.probe_baselines.ProbeLogReg). Recommended: the kNN
+    #               vote fails when one encoder's vectors sit in a narrow cone
+    #               (bge-small-en v1 -> v1.5: F1 0.26-0.67), the logistic
+    #               regression does not (F1 0.999). See EXTENSIONS.md.
+    method: str = "knn"
 
 
 @dataclasses.dataclass

@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 0.6503974467714917,
+  "harm_patch": 0.6571162747913416,
+  "retention_raw": 0.019150168507188745,
+  "retention_patched": 0.657092394576361,
+  "retention_clean_patched": 0.35546761259972864,
+  "n_probe_documents_with_impressions": 225,
+  "recovery_patch_used": 0.6503974467714917,
+  "harm_patch_used": 0.6571162747913416,
+  "n_documents": 5000,
+  "pair": "minilm_l6__minilm_l12",
+  "dataset": "scifact",
+  "seed": 42
+}

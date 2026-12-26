@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 0.2340740375704756,
+  "harm_patch": 0.9000703306532628,
+  "retention_raw": 0.07762752732799756,
+  "retention_patched": 0.2935309761501963,
+  "retention_clean_patched": 0.1697999035366432,
+  "n_probe_documents_with_impressions": 298,
+  "recovery_patch_used": 0.2340740375704756,
+  "harm_patch_used": 0.9000703306532628,
+  "n_documents": 25000,
+  "pair": "minilm_l6__minilm_l12",
+  "dataset": "quora",
+  "seed": 42
+}

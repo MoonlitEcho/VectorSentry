@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 0.46525884056737177,
+  "harm_patch": 0.7891746532942514,
+  "retention_raw": 0.041035651421873286,
+  "retention_patched": 0.4872022923867775,
+  "retention_clean_patched": 0.24320964268930922,
+  "n_probe_documents_with_impressions": 286,
+  "recovery_patch_used": 0.46525884056737177,
+  "harm_patch_used": 0.7891746532942514,
+  "n_documents": 3633,
+  "pair": "minilm_l6__bge_small_v15",
+  "dataset": "nfcorpus",
+  "seed": 44
+}

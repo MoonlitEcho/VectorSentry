@@ -43,7 +43,6 @@ import pandas as pd  # noqa: E402
 
 from common.benchmark import build_benchmark, build_contaminated_ratio, mixed_embeddings  # noqa: E402
 from common.config import Config, load_config  # noqa: E402
-from common.embeddings import embed_texts  # noqa: E402
 from common.metrics import evaluate_retrieval  # noqa: E402
 from common.patch import fit_adapter, sample_calibration_indices  # noqa: E402
 from common.seed import set_seed  # noqa: E402
@@ -60,8 +59,11 @@ DETECTORS = {
 def run_remediation_sweep(cfg: Config) -> pd.DataFrame:
     benchmark = build_benchmark(cfg)
     doc_ids = [d.doc_id for d in benchmark.documents]
-    eval_queries = [q for q in benchmark.queries if q.query_id in benchmark.qrels_eval]
-    query_embeddings = embed_texts([q.text for q in eval_queries], cfg.embedding_models.generation_a)
+    eval_rows = [i for i, q in enumerate(benchmark.queries) if q.query_id in benchmark.qrels_eval]
+    eval_queries = [benchmark.queries[i] for i in eval_rows]
+    # The serving model's query vectors are already cached with the benchmark;
+    # re-encoding the evaluation queries on every sweep gave the same vectors.
+    query_embeddings = benchmark.query_emb_a[eval_rows]
     n_docs = len(benchmark.documents)
 
     # Patch transform is ratio-independent (fixed calibration sample, see

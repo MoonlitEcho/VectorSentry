@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 0.46920624328879473,
+  "harm_patch": 0.7171430946207586,
+  "retention_raw": 0.007608118319858061,
+  "retention_patched": 0.4732445849932955,
+  "retention_clean_patched": 0.2883130148953853,
+  "n_probe_documents_with_impressions": 245,
+  "recovery_patch_used": 0.46920624328879473,
+  "harm_patch_used": 0.7171430946207586,
+  "n_documents": 20000,
+  "pair": "minilm_l6__minilm_l12",
+  "dataset": "fiqa",
+  "seed": 45
+}

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import html
 import logging
 import re
 import sys
@@ -36,15 +37,19 @@ from starlette.responses import HTMLResponse, JSONResponse  # noqa: E402
 from starlette.routing import Mount, Route  # noqa: E402
 from starlette.staticfiles import StaticFiles  # noqa: E402
 
-from phase2.live_sentry import LiveSentryContext, LiveSentryState  # noqa: E402
+from phase2.live_sentry import MODE_MIGRATE, MODE_NAMES, MODE_SKIP, LiveSentryContext, LiveSentryState  # noqa: E402
 from phase2.pipeline import plan_remediation  # noqa: E402
 
 CONFIG_PATH = _REPO_ROOT / "phase2_proposed" / "configs" / "default.yaml"
 WEB_DIR = Path(__file__).resolve().parent / "web"
 log = logging.getLogger("vectorsentry.web")
 
-# Per-document status codes for the index map.
-HEALTHY, AFFECTED, FLAGGED, REEMBEDDED, PATCHED = 0, 1, 2, 3, 4
+# Per-document status codes for the index map. HELD = the operator excluded it from migration.
+HEALTHY, AFFECTED, FLAGGED, REEMBEDDED, PATCHED, HELD = 0, 1, 2, 3, 4, 5
+
+# Why a document is still not (properly) migrated, in the order the dashboard lists them.
+NOT_MIGRATED_REASONS = ("queued", "waiting", "patched", "review", "uncaught", "held")
+MODE_BY_NAME = {name: mode for mode, name in MODE_NAMES.items()}
 
 
 @dataclasses.dataclass
@@ -108,6 +113,12 @@ _EVENT_RULES = [
     (r"Clean-up: upgraded (\d+) patched documents.*canary ([\d.]+) -> ([\d.]+)\)", "polish",
      lambda m: f"Clean-up: <b>{int(m[1]):,}</b> patches replaced by exact re-embeds. Search health <b>{float(m[3]):.1%}</b>."),
     (r"Automation paused", "fail", lambda m: "Paused: the rest needs a human decision."),
+    (r"Operator: document (\S+) excluded", "operator", lambda m: f"You excluded document <b>{html.escape(m[1])}</b> from migration."),
+    (r"Operator: document (\S+) returned", "operator", lambda m: f"Document <b>{html.escape(m[1])}</b> is back on automatic migration."),
+    (r"Operator: document (\S+) queued", "operator", lambda m: f"You queued document <b>{html.escape(m[1])}</b> for an immediate re-embed."),
+    (r"Operator request done: re-embedded (\d+)", "pass", lambda m: f"Your request: <b>{int(m[1]):,}</b> document(s) re-embedded and verified."),
+    (r"Operator request rejected by the safety check for (\d+)", "fail",
+     lambda m: f"Your request: the safety check rejected <b>{int(m[1]):,}</b> re-embed(s); nothing was forced through."),
     (r"Reset:", "info", lambda m: "Demo reset."),
 ]
 
@@ -129,17 +140,62 @@ def friendly_event(message: str) -> tuple[str, str] | None:
 def create_app(rt: Runtime) -> Starlette:
     ctx, state, cfg = rt.ctx, rt.state, rt.ctx.cfg
     traffic = rt.traffic
+    traffic_mean = float(traffic.mean())
+    # Short document titles for the map tooltip and the not-migrated table.
+    titles = [((d.title or d.text or "").strip()[:110]) for d in ctx.benchmark.documents]
 
-    def doc_status() -> list[int]:
+    def doc_masks() -> dict[str, np.ndarray]:
+        """Consistent copies of every per-document flag the dashboard needs."""
         with state._lock:
-            db_a, db_b = state.db_a_embeddings, state.db_b_embeddings
-            differs = np.any(db_b != db_a, axis=1)
-            status = np.full(len(db_a), HEALTHY, dtype=np.int8)
-            status[differs] = AFFECTED
-            status[state.last_flagged_b & ~state.db_b_remediated_once] = FLAGGED
-            status[state.db_b_remediated_once] = REEMBEDDED
-            status[state.db_b_patched] = PATCHED
+            return {
+                "differs": np.any(state.db_b_embeddings != state.db_a_embeddings, axis=1),
+                "flagged": state.last_flagged_b.copy(),
+                "remediated": state.db_b_remediated_once.copy(),
+                "patched": state.db_b_patched.copy(),
+                "deferred": state.db_b_deferred.copy(),
+                "mode": state.doc_mode.copy(),
+                "p": state.last_p_b.copy(),
+            }
+
+    def doc_status(m: dict[str, np.ndarray]) -> list[int]:
+        status = np.full(len(m["differs"]), HEALTHY, dtype=np.int8)
+        status[m["differs"]] = AFFECTED
+        status[m["flagged"] & ~m["remediated"]] = FLAGGED
+        status[m["remediated"]] = REEMBEDDED
+        status[m["patched"]] = PATCHED
+        status[m["mode"] == MODE_SKIP] = HELD
         return status.tolist()
+
+    def not_migrated(m: dict[str, np.ndarray]) -> list[dict]:
+        """Every document that is not (properly) migrated, and why, busiest first:
+        queued = you asked for an immediate re-embed; waiting = flagged, fix not
+        shipped yet; patched = only a quick patch so far; review = its fixes kept
+        failing the safety check; uncaught = hit by the update but not flagged
+        (known only because this is a simulation); held = you excluded it."""
+        held = m["mode"] == MODE_SKIP
+        reasons = {
+            "queued": m["mode"] == MODE_MIGRATE,
+            "waiting": m["flagged"] & ~m["remediated"] & ~m["deferred"] & ~m["patched"],
+            "patched": m["patched"],
+            "review": m["deferred"] & ~m["remediated"],
+            "uncaught": m["differs"] & ~m["flagged"] & ~m["patched"],
+            "held": held,
+        }
+        rows, seen = [], np.zeros(len(held), dtype=bool)
+        for reason in NOT_MIGRATED_REASONS:
+            mask = reasons[reason] & ~seen if reason == "held" else reasons[reason] & ~seen & ~held
+            seen |= mask
+            for i in np.flatnonzero(mask):
+                rows.append({
+                    "i": int(i),
+                    "id": ctx.doc_ids[i],
+                    "reason": reason,
+                    "p": round(float(m["p"][i]), 3),
+                    "traffic": round(float(traffic[i] / traffic_mean), 3),
+                    "mode": MODE_NAMES[int(m["mode"][i])],
+                })
+        rows.sort(key=lambda r: (NOT_MIGRATED_REASONS.index(r["reason"]), -r["traffic"]))
+        return rows
 
     def round_payload(rnd: dict) -> dict:
         keep = ("doc_index", "action", "severity", "traffic_vs_average", "traffic_share", "rollout_rank")
@@ -165,6 +221,7 @@ def create_app(rt: Runtime) -> Starlette:
 
     async def api_state(request: Request) -> JSONResponse:
         snap = state.snapshot()
+        masks = doc_masks()
         events = []
         for timestamp, message in snap["event_log"][-40:]:
             friendly = friendly_event(message)
@@ -198,7 +255,9 @@ def create_app(rt: Runtime) -> Starlette:
             "history": history,
             "events": events[::-1][:14],
             "rounds": [round_payload(r) for r in snap["incident_rounds"]],
-            "doc_status": doc_status(),
+            "doc_status": doc_status(masks),
+            "not_migrated": not_migrated(masks),
+            "n_skipped": snap["n_skipped"],
             "canary_size": ctx.canary_size,
             "full_cost": cfg.remediation.cost_full_reembed,
             "patch_cost": cfg.remediation.cost_patch,
@@ -210,7 +269,20 @@ def create_app(rt: Runtime) -> Starlette:
             "size": rt.marker_size.tolist(),
             "traffic_vs_average": np.round(traffic / traffic.mean(), 3).tolist(),
             "doc_ids": ctx.doc_ids,
+            "titles": titles,
         })
+
+    async def api_doc(request: Request) -> JSONResponse:
+        """Set one document's migration mode: {index, mode: auto|skip|migrate}."""
+        try:
+            body = await request.json()
+            index, mode = int(body["index"]), MODE_BY_NAME[body["mode"]]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return JSONResponse({"error": "expected JSON {index: int, mode: 'auto'|'skip'|'migrate'}"}, status_code=400)
+        if not 0 <= index < len(ctx.doc_ids):
+            return JSONResponse({"error": "index out of range"}, status_code=400)
+        state.set_doc_mode(index, mode, ctx.doc_ids[index])
+        return JSONResponse({"index": index, "id": ctx.doc_ids[index], "mode": MODE_NAMES[mode]})
 
     async def api_curve(request: Request) -> JSONResponse:
         rounds = state.snapshot()["incident_rounds"]
@@ -268,6 +340,7 @@ def create_app(rt: Runtime) -> Starlette:
         Route("/api/simulate", api_simulate, methods=["POST"]),
         Route("/api/reset", api_reset, methods=["POST"]),
         Route("/api/config", api_config, methods=["POST"]),
+        Route("/api/doc", api_doc, methods=["POST"]),
         Mount("/static", RevalidatedStaticFiles(directory=WEB_DIR), name="static"),
     ])
 

@@ -14,6 +14,20 @@ Zipf query traffic (s = 1.0) with impression-based document traffic
 units, `budget_level x round(ratio x N)`, the same absolute budget for every
 strategy in both phases.
 
+## Multi-dataset study and robustness study
+
+The single-seed SciFact results below are the original Phase 2 package. The
+paper now reports:
+
+| Folder | Contents |
+|---|---|
+| `study/` | Four BEIR corpora x five seeds (`run_study.py`); `SUMMARY.md` and `fig_study_*.png` from `aggregate_study.py`. Each seed folder also holds `extras_*.csv` (probe classifiers, traffic-priority re-embed) and `extras_logreg.csv` (pipeline with the logistic-regression detector) from `run_extensions.py`. |
+| `study_pairs/<pair>/` | The same study for three further encoder pairs. |
+| `study_hnsw/` | Baselines and VectorSentry scored on an HNSW index. |
+| `probe_sweep/` | Probe-set sizes 25-1,000: detection and end-to-end quality. |
+| `scale/` | The whole Quora corpus (522,931 documents): quality on exact and HNSW search, and run time per stage. |
+| `extensions/` | `EXTENSIONS.md`, summary CSVs and `fig_ext_*.png` from `aggregate_extensions.py`. |
+
 ## From Phase 1 (`from_phase1_baseline/`)
 
 Copied from `phase1_baseline/results/`; that folder stays the canonical copy

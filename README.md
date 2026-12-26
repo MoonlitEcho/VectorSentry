@@ -16,8 +16,8 @@ decides **under a budget** which ones to fix first and how, and ships the fixes
 through a verified, staged rollout that never makes search worse.
 
 > Final-year engineering capstone and research prototype. All results come from
-> a reproducible **simulation** on a public benchmark (BEIR SciFact); see
-> [Limitations](#limitations).
+> reproducible **simulations** on public BEIR benchmarks (SciFact, NFCorpus,
+> FiQA, Quora); see [Limitations](#limitations).
 
 ---
 
@@ -37,27 +37,42 @@ through a verified, staged rollout that never makes search worse.
 
 ## Results at a glance
 
-Benchmark: 5,000 SciFact documents indexed with `all-MiniLM-L6-v2`, with 5-50%
-of them overwritten by `all-MiniLM-L12-v2` vectors; 300 test queries with
-relevance labels; Zipf-distributed query traffic. **Phase 1** is the existing
-practice (outlier detectors + first-come-first-served repair). **Phase 2** is
-VectorSentry. Both get the identical benchmark and budget.
+Main study: four BEIR corpora (SciFact, NFCorpus, FiQA, Quora; 3.6k-25k
+documents) indexed with `all-MiniLM-L6-v2`, with 5-50% of the vectors
+overwritten by `all-MiniLM-L12-v2`; Zipf-distributed query traffic; five seeds
+per corpus, so **600 matched (corpus, seed, ratio, budget) settings**.
+**Phase 1** is the existing practice (outlier detectors + first-come-first-served
+repair). **Phase 2** is VectorSentry. Every strategy gets the same budget.
 
-| | Phase 1 (existing practice) | Phase 2 (VectorSentry) |
+| | Existing practice | VectorSentry |
 |---|---|---|
-| Detection F1, main model pair | 0.548 (KNN-OOD, *given* the true contamination rate) | **0.996** (no rate needed) |
-| Detection F1, bge-small stress pair | 0.003 (KNN-OOD fails outright) | **0.998** |
-| Wins at matched budget (5 ratios x 6 budgets) | -- | **30 / 30** |
-| Share of lost nDCG@10 recovered, beyond Phase 1 | -- | **+52%** on average (traffic-weighted +47%) |
-| Budget needed to recover half the lost quality | 75-100% of the full cost, or never | **10-20%** |
-| Harmful changes blocked by the safety gate (negative control) | none (no gate) | **98%** (5,884 / 6,021) |
+| Detection F1 (mean over corpora) | 0.34-0.55 (KNN-OOD, *given* the true contamination rate) | **0.966-1.000** (no rate needed) |
+| Settings won at matched budget | -- | **577 / 600** |
+| Share of lost nDCG@10 recovered, beyond the better baseline | -- | **+40.5%** on average (p < 1e-95) |
+| Harmful changes blocked by the safety gate (negative control) | none (no gate) | **94.4%** |
 
-Ablations show the two halves are complements, not alternatives: better
-detection alone recovers +29.5% of the headroom over Phase 1, prioritization
-alone +7.1%, both together +52.2%. Full numbers, charts, and how each was
-produced: [`phase2_proposed/results/README.md`](phase2_proposed/results/README.md).
+What a reviewer would ask next, answered by the robustness study
+([`phase2_proposed/results/extensions/EXTENSIONS.md`](phase2_proposed/results/extensions/EXTENSIONS.md)):
 
-![Phase 1 vs Phase 2: quality recovered per budget](phase2_proposed/results/comparison_quality_by_budget_unweighted.png)
+- **Is it the classifier or the question?** The question. A cross-validated
+  logistic regression trained on the same probe set scores 0.97-0.99 F1; the
+  kNN fingerprint is about as good, and both are far above density detectors.
+- **Against a strong heuristic** -- re-embed fingerprint-flagged documents in
+  traffic order -- VectorSentry's margin shrinks to **+3.4%** of the headroom
+  (365 / 600 wins). The knapsack's cheap patches pay off when the budget is
+  tight (β ≤ 0.2: +8.4%, 166 / 200 wins) and add nothing when it is generous
+  (β ≥ 0.5: +0.4%).
+- **Probe size:** detection needs 200-300 probe documents (F1 0.98-0.99); a
+  1,000-document probe fits a better patch and nearly doubles what VectorSentry
+  recovers on a tight budget.
+- **Other encoder pairs, HNSW search, and the full 523k-document Quora corpus:**
+  see the summary file.
+
+Full numbers, charts, and how each was produced:
+[`phase2_proposed/results/study/SUMMARY.md`](phase2_proposed/results/study/SUMMARY.md) and
+[`phase2_proposed/results/extensions/EXTENSIONS.md`](phase2_proposed/results/extensions/EXTENSIONS.md).
+
+![VectorSentry against the baselines at 20% contamination](phase2_proposed/results/extensions/fig_ext_quality_r20.png)
 
 ---
 
@@ -233,7 +248,7 @@ One editable install makes `common`, `phase1` and `phase2` importable from
 anywhere (see [`pyproject.toml`](pyproject.toml)).
 
 ```bash
-pytest                    # 106 fast unit tests, a few minutes, no downloads
+pytest                    # 112 fast unit tests, a few minutes, no downloads
 pytest -m integration     # slower tests on real BEIR data and real models
 ```
 
@@ -269,6 +284,21 @@ python phase2_proposed/scripts/run_scheduler.py --config phase2_proposed/configs
 
 Results (CSVs and charts) are written to `phase1_baseline/results/` and
 `phase2_proposed/results/`.
+
+The multi-dataset study and the robustness experiments (all resumable):
+
+```bash
+python phase2_proposed/scripts/run_study.py --seeds 42 43 44 45 46   # 4 corpora x 5 seeds
+python phase2_proposed/scripts/aggregate_study.py                    # study/SUMMARY.md
+
+python phase2_proposed/scripts/run_extensions.py import-caches       # reuse cached embeddings
+python phase2_proposed/scripts/run_extensions.py extras --seeds 42 43 44 45 46   # probe classifiers, traffic-priority re-embed
+python phase2_proposed/scripts/run_extensions.py pairs --pairs minilm_l6__bge_small_v15 bge_small_en__bge_small_v15 minilm_l6__multiqa_minilm_l6
+python phase2_proposed/scripts/run_extensions.py probe               # probe-set size sweep
+python phase2_proposed/scripts/run_extensions.py hnsw --seeds 42     # evaluation on an HNSW index
+python phase2_proposed/scripts/run_extensions.py scale --cache-dir /path/outside/synced/folders   # all 523k Quora documents
+python phase2_proposed/scripts/aggregate_extensions.py               # extensions/EXTENSIONS.md and figures
+```
 
 ---
 
@@ -313,18 +343,19 @@ benchmark.
 - **Simulation, not production.** Results come from a controlled benchmark
   where ground truth is known. They are evidence for the method, not a
   measurement of any particular production system.
-- **Two genuinely different models.** Fingerprinting works because the two
-  generations have different geometry. Two checkpoints of the same model a
-  few training steps apart may be much harder to tell apart; this is not
-  tested.
-- **Needs a probe batch** (300 dual-embedded documents here, 6% of a small
-  corpus); smaller probe batches were not swept.
+- **Distinguishable encoders.** Provenance detection works because the two
+  generations have different geometry. It was tested on four encoder pairs,
+  including a same-provider version upgrade and two fine-tunes of the same
+  base model, but not on checkpoints a few training steps apart.
+- **Needs a probe batch** embedded by both encoders: 200-300 documents for
+  reliable detection, more for a good patch (see the probe-size sweep).
 - **Assumes pre-incident search logs** for traffic and for the replay canary.
-- **Single seed.** Multi-seed runs need a separate seed for the contamination
-  mask (not yet added).
-- **Prototype scale.** Experiments use an exact in-memory FAISS index over
-  5,000 documents. The `vectorsentry` package runs on Qdrant, but has not been
-  run at production scale (millions of vectors) or with several workers.
+- **Fewer seeds outside the main study.** The main pair has five seeds on four
+  corpora; the extra encoder pairs, the HNSW study and the full-corpus run use
+  one to three.
+- **Scale.** The largest run covers 523k documents on one laptop CPU. The
+  `vectorsentry` package runs on Qdrant, but has not been run with millions of
+  vectors or with several workers.
 
 ---
 

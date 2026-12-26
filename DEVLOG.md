@@ -1270,3 +1270,81 @@ against arXiv and corrected (full author lists; Text-ADBench's exact title).
 
 **Known gaps:** not run at production scale (millions of vectors) or with
 concurrent workers; the SQLite store suits one process (Postgres for more).
+
+---
+
+## 2026-11-21 -- Robustness study for the journal version of the paper
+
+**Why:** a publishability review of the multi-dataset paper listed what a
+main-track reviewer would object to: weak baselines (density detectors that
+the paper itself explains cannot work; FIFO repair), one encoder family, no
+probe-size sweep, exact search only, at most 25k documents, and no real
+evidence that mixed indexes happen. The owner asked for all of it to be
+addressed and a new paper produced, with every decision left to us.
+
+**Infrastructure.**
+- `common/topk.py`: exact top-k in memory-bounded query batches (identical
+  results). The impression-traffic, replay-canary and replay-calibration
+  code each built a full queries x documents matrix -- 31 GB for the whole
+  Quora corpus.
+- `common.embeddings.EmbeddingStore`: per-(dataset, model) vectors keyed by
+  document / query ID, filled from every cached benchmark
+  (`run_extensions.py import-caches`). New seeds and model pairs embed only
+  what is new; large jobs save every 50k documents and resume.
+- `common.index.configure_index("hnsw", ...)`: evaluate every strategy on a
+  FAISS HNSW index instead of exact search. The cached contaminated indexes
+  stay exact.
+- `phase1_baseline/scripts/run_remediation.py` now takes the evaluation
+  query vectors from the benchmark cache instead of re-encoding them (same
+  model, same vectors).
+- `phase2/probe_baselines.py`: two detectors trained on the SAME probe set as
+  the fingerprint -- cross-validated logistic regression and nearest class
+  centroid. `fingerprint.method: logreg` selects the former in the pipeline;
+  the write-path guard accepts either.
+- `run_extensions.py` (import-caches / extras / pairs / logreg / probe /
+  hnsw / scale) and `aggregate_extensions.py` ->
+  `phase2_proposed/results/extensions/EXTENSIONS.md` and figures.
+  Six new tests (`test_extensions.py`); 112 pass.
+
+**Findings** (numbers in EXTENSIONS.md):
+- *The question, not the classifier.* On the main pair the probe logistic
+  regression scores 0.969-0.990 F1 (better than the kNN vote on Quora); the
+  centroid rule 0.77-0.96; density detectors 0.34-0.55.
+- *A strong heuristic closes most of the repair gap.* Re-embedding
+  fingerprint-flagged documents busiest-first (no patches, no gate) leaves
+  VectorSentry only +3.4% of headroom ahead over 600 settings (365 wins,
+  175 losses). The margin is +8.4% at beta <= 0.2 (166/200 wins) and +0.4%
+  at beta >= 0.5. Most of the gain over practice therefore comes from
+  accurate flags + traffic order; the knapsack's patch tier is worth it
+  only on a tight budget. Reported as such; nothing was tuned on it.
+- *Probe size.* Fingerprint F1 0.82 (25 docs), 0.95 (100), 0.98 (200),
+  0.99 (300). A 1,000-document probe fits a much better patch (rho 0.43 ->
+  0.61) and nearly doubles the headroom recovered at beta = 0.1 (21% -> 39%).
+- *The kNN vote fails on a same-provider version upgrade.* bge-small-en ->
+  bge-small-en-v1.5: kNN F1 0.26 (SciFact) / 0.67 (NFCorpus); logistic
+  regression and even the centroid rule 0.999. Cause: hubness. bge-small-en
+  v1 vectors sit in a narrow cone (mean pairwise cosine 0.85 vs 0.13 for
+  MiniLM), so its probe vectors are everyone's nearest neighbours; a true
+  v1.5 vector finds only 37% of its 10 probe neighbours among v1.5 probes.
+  Density detectors do well on this pair (0.94-0.98) for the same reason.
+  Hence the `logreg` detector option and the `logreg` experiment (the full
+  pipeline on its flags).
+- *Same architecture, different fine-tune* (MiniLM-L6 -> multi-qa-MiniLM-L6):
+  kNN 0.97-0.98, logistic regression 0.996-0.997; density detectors <= 0.40.
+
+**Scope decisions (compute: one laptop CPU, no GPU):**
+- gte-small was dropped as a fourth new pair: embedding with 512-token
+  inputs ran at ~190 s per 64 documents while sharing the CPU (~4 h for
+  SciFact alone); the bge pair already covers a cross-family switch.
+- New pairs: SciFact and NFCorpus with seeds 42-44, Quora with seed 42;
+  FiQA skipped (20k long documents x three new encoders).
+- HNSW study: SciFact, NFCorpus, FiQA with seed 42, plus SciFact and NFCorpus
+  with seeds 43-44; Quora skipped (25k documents, 10k test queries, one HNSW
+  build per evaluated state).
+- Scale: the whole Quora corpus (522,931 documents), seed 42, 20%
+  contamination, budgets 0.1 / 0.3 / 1.0, scored on exact and HNSW search.
+  Its cache lives outside the OneDrive folder.
+
+**Evidence that it happens:** Google retired textembedding-gecko@001/@002
+(2025-04-21) and @003 (2025-05-24); OpenAI shut down its first-generation
+embedding models on 2024-01-04. Both are cited in the paper.

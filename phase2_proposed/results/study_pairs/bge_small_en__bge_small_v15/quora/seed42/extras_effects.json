@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 1.0,
+  "harm_patch": 0.12579464681710528,
+  "retention_raw": 0.07476889502830458,
+  "retention_patched": 1.1886065828280619,
+  "retention_clean_patched": 0.8836108799258855,
+  "n_probe_documents_with_impressions": 298,
+  "recovery_patch_used": 1.0,
+  "harm_patch_used": 0.12579464681710528,
+  "n_documents": 25000,
+  "pair": "bge_small_en__bge_small_v15",
+  "dataset": "quora",
+  "seed": 42
+}
