@@ -1,0 +1,6 @@
+{
+  "recall_at_10_vs_exact_clean_index": 0.9972222222222223,
+  "M": 32,
+  "ef_construction": 200,
+  "ef_search": 64
+}

@@ -64,6 +64,14 @@ MAX_UPGRADE_ATTEMPTS = 3
 # bounded so a long-running demo doesn't grow memory without limit.
 HISTORY_MAX_POINTS = 400
 
+# Operator's per-document migration setting (LiveSentryState.doc_mode):
+# AUTO lets the planner decide; SKIP keeps the document out of every
+# migration (the planner, the patch clean-up and the "resolved" check all
+# ignore it); MIGRATE re-embeds it exactly on the next tick, outside the
+# round budget but still through the verification gate, then returns to AUTO.
+MODE_AUTO, MODE_SKIP, MODE_MIGRATE = 0, 1, 2
+MODE_NAMES = {MODE_AUTO: "auto", MODE_SKIP: "skip", MODE_MIGRATE: "migrate"}
+
 
 @dataclasses.dataclass
 class LiveSentryContext:
@@ -163,6 +171,10 @@ class LiveSentryState:
         # MAX_UPGRADE_ATTEMPTS, because a rejection is usually transient
         # (other still-patched documents briefly shift the logged results).
         self.db_b_upgrade_attempts = np.zeros(len(self.db_b_embeddings), dtype=np.int16)
+        # Operator's per-document migration setting (MODE_AUTO / MODE_SKIP / MODE_MIGRATE).
+        self.doc_mode = np.zeros(len(self.db_b_embeddings), dtype=np.int8)
+        # Latest fingerprint P(generation B) per live document, for the dashboard.
+        self.last_p_b = np.zeros(len(self.db_b_embeddings), dtype=np.float32)
         self.consecutive_verification_failures = 0
         self.last_verification_before: float | None = None
         self.last_verification_after: float | None = None
@@ -232,6 +244,7 @@ class LiveSentryState:
                 "n_deferred": int(self.db_b_deferred.sum()),
                 "n_remediated": int(self.db_b_remediated_once.sum()),
                 "n_patched": int(self.db_b_patched.sum()),
+                "n_skipped": int(np.sum(self.doc_mode == MODE_SKIP)),
                 "last_verification_before": self.last_verification_before,
                 "last_verification_after": self.last_verification_after,
                 "last_verification_passed": self.last_verification_passed,
@@ -275,6 +288,26 @@ class LiveSentryState:
         with self._lock:
             self.demo_initial_budget_level = float(np.clip(initial_budget_level, 0.1, 1.0))
             self.demo_regression_tolerance = regression_tolerance
+
+    def set_doc_mode(self, index: int, mode: int, doc_id: str | None = None) -> None:
+        """The operator's per-document choice: let the planner decide (AUTO),
+        never migrate this document (SKIP), or re-embed it on the next tick
+        (MIGRATE, still verified by the safety gate)."""
+        if mode not in MODE_NAMES:
+            raise ValueError(f"unknown migration mode {mode!r}")
+        with self._lock:
+            if not 0 <= index < len(self.doc_mode):
+                raise IndexError(f"document index {index} out of range")
+            if self.doc_mode[index] == mode:
+                return
+            self.doc_mode[index] = mode
+            name = doc_id if doc_id is not None else str(index)
+            message = {
+                MODE_AUTO: f"Operator: document {name} returned to automatic migration.",
+                MODE_SKIP: f"Operator: document {name} excluded from migration.",
+                MODE_MIGRATE: f"Operator: document {name} queued for an immediate re-embed.",
+            }[mode]
+            self._log(self.status, message)
 
     def inject_contamination(self, ctx: LiveSentryContext, batch_fraction: float, seed: int | None = None) -> int:
         """The ONE manual control: simulates an embedding-provider update
@@ -333,6 +366,8 @@ class LiveSentryState:
             self.db_b_deferred = np.zeros(len(self.db_b_embeddings), dtype=bool)
             self.db_b_patched = np.zeros(len(self.db_b_embeddings), dtype=bool)
             self.db_b_upgrade_attempts = np.zeros(len(self.db_b_embeddings), dtype=np.int16)
+            self.doc_mode = np.zeros(len(self.db_b_embeddings), dtype=np.int8)
+            self.last_p_b = np.zeros(len(self.db_b_embeddings), dtype=np.float32)
             self.consecutive_verification_failures = 0
             self.last_verification_before = None
             self.last_verification_after = None
@@ -357,6 +392,12 @@ def run_one_tick(state: LiveSentryState, ctx: LiveSentryContext) -> None:
     goes through `state._lock`.
     """
     with state._lock:
+        requested = np.flatnonzero(state.doc_mode == MODE_MIGRATE)
+    if len(requested):
+        _apply_requested_migrations(state, ctx, requested)
+
+    with state._lock:
+        held = state.doc_mode == MODE_SKIP
         db_a = state.db_a_embeddings.copy()
         db_b = state.db_b_embeddings.copy()
         incident_active = state.incident_active
@@ -381,21 +422,25 @@ def run_one_tick(state: LiveSentryState, ctx: LiveSentryContext) -> None:
     p_b, flagged_mask = detector.flag(db_b, threshold)
     flagged_indices = np.flatnonzero(flagged_mask)
     n_flagged_b = len(flagged_indices)
+    # Documents the operator excluded from migration stay flagged on purpose,
+    # so they do not count against "back to normal".
+    n_flagged_b_unheld = int(np.sum(flagged_mask & ~held))
     health = float(np.mean(ctx.canary(db_b)))
 
     if not incident_active:
         with state._lock:
             state.last_health = health
             state.last_flagged_b = flagged_mask
+            state.last_p_b = p_b.astype(np.float32)
             state.last_db_a_flagged = n_flagged_a
             state.last_db_b_flagged = n_flagged_b
             state.tick_count += 1
             state._record_history()
-            if state.status == STATUS_NEEDS_REVIEW and n_flagged_b <= n_flagged_a and not state.db_b_deferred.any():
+            if state.status == STATUS_NEEDS_REVIEW and n_flagged_b_unheld <= n_flagged_a and not state.db_b_deferred.any():
                 if state.last_incident_summary:
                     state.last_incident_summary["final_flagged"] = n_flagged_b
                 state._log(STATUS_RESOLVED, "Detector nominal -- the clean-up cleared the remaining flagged documents.")
-            patched = np.flatnonzero(state.db_b_patched)
+            patched = np.flatnonzero(state.db_b_patched & (state.doc_mode != MODE_SKIP))
         if len(patched):
             _upgrade_patches(state, ctx, db_b, patched, initial_budget_level)
         return
@@ -423,12 +468,13 @@ def run_one_tick(state: LiveSentryState, ctx: LiveSentryContext) -> None:
     # paused a real Tight-budget run for "human review" with 51 such
     # documents left.)
     retry_patched = already_remediated & patched_now
-    candidate_indices = np.flatnonzero(flagged_mask & ~deferred & (~already_remediated | retry_patched))
+    candidate_indices = np.flatnonzero(flagged_mask & ~deferred & ~held & (~already_remediated | retry_patched))
     n_candidates = len(candidate_indices)
 
     with state._lock:
         state.last_health = health
         state.last_flagged_b = flagged_mask
+        state.last_p_b = p_b.astype(np.float32)
         state.last_db_a_flagged = n_flagged_a
         state.last_db_b_flagged = n_flagged_b
         state.tick_count += 1
@@ -446,7 +492,7 @@ def run_one_tick(state: LiveSentryState, ctx: LiveSentryContext) -> None:
         # If flagged documents remain but none is eligible for a fresh
         # remediation attempt, the monitor stops safely and reports manual
         # review. That is deliberately NOT a resolved state.
-        if n_flagged_b <= n_flagged_a:
+        if n_flagged_b_unheld <= n_flagged_a:
             state.incident_active = False
             state.current_budget_level = 0.0
             state.last_incident_summary = {
@@ -639,6 +685,53 @@ def run_one_tick(state: LiveSentryState, ctx: LiveSentryContext) -> None:
                     f"{min(w.canary_after for w in waves):.3f}). Migration ABORTED this tick; "
                     f"escalating to budget level {next_budget:.2f} next tick.",
                 )
+
+
+def _apply_requested_migrations(state: LiveSentryState, ctx: LiveSentryContext, requested: np.ndarray) -> None:
+    """Operator-requested re-embeds (MODE_MIGRATE): exact re-embeds of the
+    chosen documents, outside the round budget but still through the same
+    staged, verified rollout, so a request cannot make search worse. Each
+    request is settled in one tick, either applied or rejected by the gate,
+    and its document goes back to automatic mode."""
+    with state._lock:
+        db_b = state.db_b_embeddings.copy()
+        tolerance = state.demo_regression_tolerance
+    if tolerance is None:
+        tolerance = ctx.cfg.migration.regression_tolerance
+    report = execute_staged_migration(
+        db_b, ctx.benchmark.emb_a, ctx.phase2.adapter, requested, np.full(len(requested), "full_reembed", dtype=object),
+        np.arange(len(requested)), ctx.canary,
+        n_waves=min(ctx.cfg.migration.n_waves, len(requested)),
+        regression_tolerance=tolerance,
+        gate_confidence=ctx.cfg.migration.gate_confidence,
+        bootstrap_samples=ctx.cfg.migration.bootstrap_samples,
+        bisect_depth=ctx.cfg.migration.bisect_depth,
+        seed=ctx.cfg.seed + state.tick_count,
+    )
+    applied, rejected = requested[report.applied], requested[~report.applied]
+    with state._lock:
+        # Write only the requested rows, so an injection or a reset that
+        # landed meanwhile is not overwritten.
+        if len(applied):
+            state.db_b_embeddings[applied] = ctx.benchmark.emb_a[applied]
+            state.db_b_remediated_once[applied] = True
+            state.db_b_patched[applied] = False
+            state.db_b_deferred[applied] = False
+            state.db_b_upgrade_attempts[applied] = 0
+            state.incident_budget_spent += len(applied) * ctx.cfg.remediation.cost_full_reembed
+        still_requested = requested[state.doc_mode[requested] == MODE_MIGRATE]
+        state.doc_mode[still_requested] = MODE_AUTO
+        def names(idx: np.ndarray) -> str:
+            return ", ".join(ctx.doc_ids[i] for i in idx[:5]) + (f" and {len(idx) - 5} more" if len(idx) > 5 else "")
+
+        if len(applied):
+            state._log(state.status, f"Operator request done: re-embedded {len(applied)} document(s) ({names(applied)}).")
+        if len(rejected):
+            state._log(
+                state.status,
+                f"Operator request rejected by the safety check for {len(rejected)} document(s) ({names(rejected)}); "
+                f"they stay on automatic migration.",
+            )
 
 
 def _upgrade_patches(

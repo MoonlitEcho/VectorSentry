@@ -32,6 +32,7 @@ from phase2.migrate import (
     labelled_canary_scorer,
     replay_canary_scorer,
 )
+from phase2.probe_baselines import ProbeLogReg
 from phase2.scheduler import (
     MCKPSegment,
     SchedulePlan,
@@ -48,7 +49,7 @@ if TYPE_CHECKING:  # type hints only: importing it loads the embedding stack (to
 class Phase2Context:
     probe_indices: np.ndarray
     adapter: Adapter
-    detector: FingerprintDetector
+    detector: FingerprintDetector | ProbeLogReg  # both expose flag(stored, threshold) -> (probability, flagged)
     effects: ActionEffects | None  # None when the replay had nothing to measure
     recovery_patch: float
     harm_patch: float
@@ -135,7 +136,13 @@ def traffic_with_floor(doc_traffic: np.ndarray, floor_fraction: float) -> np.nda
 def build_phase2_context(cfg: Config, benchmark: Benchmark) -> Phase2Context:
     probe = sample_calibration_indices(len(benchmark.documents), cfg.remediation.calibration_sample_size, cfg.seed)
     adapter = fit_adapter(benchmark.emb_a, benchmark.emb_b, probe, cfg.remediation.adapter, cfg.remediation.ridge_alpha)
-    detector = FingerprintDetector.fit(benchmark.emb_a, benchmark.emb_b, probe, k=cfg.fingerprint.k)
+    detector: FingerprintDetector | ProbeLogReg
+    if cfg.fingerprint.method == "logreg":
+        detector = ProbeLogReg.fit(benchmark.emb_a, benchmark.emb_b, probe, seed=cfg.seed)
+    elif cfg.fingerprint.method == "knn":
+        detector = FingerprintDetector.fit(benchmark.emb_a, benchmark.emb_b, probe, k=cfg.fingerprint.k)
+    else:
+        raise ValueError(f"Unknown fingerprint.method {cfg.fingerprint.method!r}; expected 'knn' or 'logreg'.")
 
     effects = None
     if cfg.scheduler.recovery_source == "replay" and benchmark.query_emb_a is not None:

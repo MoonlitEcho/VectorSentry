@@ -40,6 +40,7 @@ import dataclasses
 import numpy as np
 
 from common.patch import fit_adapter
+from common.topk import ranked_top_k
 
 
 @dataclasses.dataclass
@@ -53,10 +54,7 @@ class ActionEffects:
 
 
 def _top_k(query_embeddings: np.ndarray, doc_embeddings: np.ndarray, depth: int) -> np.ndarray:
-    scores = query_embeddings @ doc_embeddings.T
-    top = np.argpartition(-scores, depth - 1, axis=1)[:, :depth]
-    order = np.argsort(-np.take_along_axis(scores, top, axis=1), axis=1)
-    return np.take_along_axis(top, order, axis=1)
+    return ranked_top_k(query_embeddings, doc_embeddings, depth)
 
 
 def estimate_action_effects(

@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 1.0,
+  "harm_patch": 0.06802556163584696,
+  "retention_raw": 0.011805775055886952,
+  "retention_patched": 1.1370717721086707,
+  "retention_clean_patched": 0.9327775328428762,
+  "n_probe_documents_with_impressions": 208,
+  "recovery_patch_used": 1.0,
+  "harm_patch_used": 0.06802556163584696,
+  "n_documents": 5000,
+  "pair": "bge_small_en__bge_small_v15",
+  "dataset": "scifact",
+  "seed": 43
+}

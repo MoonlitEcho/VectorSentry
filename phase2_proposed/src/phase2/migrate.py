@@ -28,6 +28,7 @@ import numpy as np
 
 from common.data import Query
 from common.metrics import evaluate_retrieval, per_query_ndcg
+from common.topk import ranked_top_k
 
 
 class RowSource(Protocol):
@@ -221,10 +222,7 @@ def labelled_canary_scorer(
 
 
 def _ranked_top_k(query_embeddings: np.ndarray, embeddings: np.ndarray, k: int) -> np.ndarray:
-    scores = query_embeddings @ embeddings.T
-    top = np.argpartition(-scores, k - 1, axis=1)[:, :k]
-    order = np.argsort(-np.take_along_axis(scores, top, axis=1), axis=1)
-    return np.take_along_axis(top, order, axis=1)
+    return ranked_top_k(query_embeddings, embeddings, k)
 
 
 def replay_canary_scorer(

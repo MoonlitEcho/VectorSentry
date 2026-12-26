@@ -20,6 +20,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from phase2.fingerprint import FingerprintDetector
+from phase2.probe_baselines import ProbeLogReg
 
 
 @dataclasses.dataclass
@@ -34,14 +35,14 @@ class GuardReport:
 
 
 class IngestGuard:
-    def __init__(self, detector: FingerprintDetector, threshold: float = 0.5):
-        self.detector = detector
+    def __init__(self, detector: FingerprintDetector | ProbeLogReg, threshold: float = 0.5):
+        self.detector = detector  # any provenance classifier with flag(vectors, threshold)
         self.threshold = threshold
 
     def check(self, vectors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(P(wrong model), accepted mask) for a batch of vectors about to be written."""
-        p = self.detector.probability_generation_b(vectors)
-        return p, p <= self.threshold
+        p, flagged = self.detector.flag(np.atleast_2d(vectors), self.threshold)
+        return p, ~flagged
 
     def filter(self, ids: Sequence[str], vectors: np.ndarray) -> tuple[list[str], np.ndarray, GuardReport]:
         p, ok = self.check(vectors)

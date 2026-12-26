@@ -1,0 +1,14 @@
+{
+  "recovery_patch": 0.5498406099721479,
+  "harm_patch": 0.4780310269344543,
+  "retention_raw": 0.11678539550195755,
+  "retention_patched": 0.6024126523754706,
+  "retention_clean_patched": 0.5777960156082929,
+  "n_probe_documents_with_impressions": 286,
+  "recovery_patch_used": 0.5498406099721479,
+  "harm_patch_used": 0.4780310269344543,
+  "n_documents": 3633,
+  "pair": "minilm_l6__multiqa_minilm_l6",
+  "dataset": "nfcorpus",
+  "seed": 44
+}

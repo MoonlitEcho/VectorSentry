@@ -47,3 +47,24 @@ Thumbs.db
 
 # --- vectorsentry CLI: local Qdrant data, run history, query log ---
 .vectorsentry/
+
+# --- Personal / submission material: never push ---
+# Paper, reports, review decks, posters (contain names + roll numbers)
+*.pdf
+*.pptx
+*.docx
+*.zip
+Final_Submission/
+Copilot Output/
+gpt poster/
+output/
+docs/poster/
+docs/VectorSentry_Viva_Guide.md
+scratch_review1/
+VectorSentry_Academic_Poster_New.png
+
+# --- Local tool state / scratch ---
+.codex/
+.codex-attachments/
+.playwright-mcp/
+tmp/
